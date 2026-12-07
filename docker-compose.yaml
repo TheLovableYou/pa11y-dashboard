@@ -1,0 +1,74 @@
+# Pa11y Dashboard — local deployment
+#
+# Usage (from the root of the pa11y-dashboard repo):
+#
+#   docker compose up -d --build
+#   open http://localhost:4000
+#
+# Stop:            docker compose down
+# Stop + wipe DB:  docker compose down -v
+#
+# The dashboard runs the embedded Pa11y Webservice, so there is exactly one
+# app container plus MongoDB. Do not scale the `dashboard` service beyond one
+# replica: each replica runs its own cron scheduler and would duplicate runs.
+
+name: pa11y
+
+services:
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.example
+      # No local clone? Replace `context: .` with the line below and this file
+      # works on its own (pin a tag instead of `main` for reproducible builds):
+      # context: https://github.com/pa11y/pa11y-dashboard.git#main
+    image: pa11y-dashboard:local
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    # Reap orphaned Chromium processes left behind by Puppeteer.
+    init: true
+    # Chromium uses /dev/shm heavily; Docker's 64 MB default causes crashes.
+    shm_size: 1gb
+    ports:
+      # Bound to localhost only: the dashboard has no authentication.
+      - "127.0.0.1:${PA11Y_PORT:-4000}:4000"
+      # Uncomment to reach the Pa11y Webservice JSON API from the host:
+      # - "127.0.0.1:3000:3000"
+    environment:
+      PORT: 4000
+      NOINDEX: "true"
+      READONLY: ${PA11Y_READONLY:-false}
+      WEBSERVICE_DATABASE: mongodb://mongo:27017/pa11y
+      WEBSERVICE_HOST: 0.0.0.0
+      WEBSERVICE_PORT: 3000
+      # Scheduled runs (six-field cron, seconds first). Default: daily 00:30.
+      WEBSERVICE_CRON: ${PA11Y_CRON:-0 30 0 * * *}
+      # Required for Chromium inside a container (see README).
+      CHROMIUM_FLAGS: --no-sandbox,--disable-setuid-sandbox,--disable-dev-shm-usage
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  mongo:
+    # CI tests against MongoDB 7.0 and latest; the README recommends 8.0.
+    image: mongo:8.0
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    # Not published to the host. Uncomment to inspect with mongosh/Compass:
+    # ports:
+    #   - "127.0.0.1:27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+volumes:
+  mongo-data:
